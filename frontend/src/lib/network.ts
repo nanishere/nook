@@ -22,15 +22,12 @@ export function detectNetworkModeForHost(
   hostname: string,
   serverHint?: NetworkMode
 ): NetworkMode {
-  if (serverHint === 'lan' || serverHint === 'remote') {
-    return serverHint;
-  }
   const host = hostname.trim().toLowerCase();
-  if (host.endsWith('.nas') || host.endsWith('.ts.net')) {
-    return 'remote';
-  }
   if (host && isPrivateHostname(host)) {
     return 'lan';
+  }
+  if (serverHint === 'lan' || serverHint === 'remote') {
+    return serverHint;
   }
   return 'remote';
 }
@@ -97,5 +94,20 @@ export function formatShortHost(rawUrl: string): string {
     return u.host + (u.pathname !== '/' && u.pathname.length <= 16 ? u.pathname : '');
   } catch {
     return rawUrl;
+  }
+}
+
+// Probe a LAN URL from the browser: reachable only on the home network.
+// no-cors opaque response still proves reachability; timeout means remote.
+export async function probeLanMode(lanUrl: string, timeoutMs = 800): Promise<NetworkMode> {
+  try {
+    const origin = new URL(lanUrl).origin;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    await fetch(origin, { mode: 'no-cors', signal: ctrl.signal, cache: 'no-store' });
+    clearTimeout(timer);
+    return 'lan';
+  } catch {
+    return 'remote';
   }
 }
