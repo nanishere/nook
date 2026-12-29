@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   ChevronDown,
@@ -6,7 +6,6 @@ import {
   ExternalLink,
   Globe,
   Search,
-  X,
 } from 'lucide-react';
 import type {
   BookmarkGroup,
@@ -15,7 +14,6 @@ import type {
   SearchProviderId,
   ServiceGroup,
 } from '../types';
-import { formatDockerState, formatDockerStatus } from '../lib/dockerFormat';
 import {
   SEARCH_PROVIDERS,
   getSearchProvider,
@@ -40,26 +38,14 @@ interface SearchBarProps {
   services: ServiceGroup[];
   bookmarks: BookmarkGroup[];
   containers: DockerContainer[];
-  dockerStatsFresh?: boolean;
   mode: NetworkMode;
   defaultProvider: SearchProviderId;
   openInNewTab: boolean;
   suggestionsEnabled: boolean;
-  onOpenDocker: (initialQuery?: string) => void;
+  query: string;
+  onQueryChange: (value: string) => void;
+  onOpenDocker: () => void;
   inputRef: React.RefObject<HTMLInputElement | null>;
-}
-
-const PROVIDER_STORAGE_KEY = 'nook-search-provider';
-const VALID_PROVIDERS = new Set<SearchProviderId>(['google', 'bing', 'duckduckgo', 'baidu', 'github']);
-
-function readSavedProvider(fallback: SearchProviderId): SearchProviderId {
-  try {
-    const saved = localStorage.getItem(PROVIDER_STORAGE_KEY) as SearchProviderId | null;
-    if (saved && VALID_PROVIDERS.has(saved)) return saved;
-  } catch {
-    // ignore
-  }
-  return fallback;
 }
 
 const GROUP_LABELS: Record<UnifiedResult['group'], string> = {
@@ -71,20 +57,20 @@ const GROUP_LABELS: Record<UnifiedResult['group'], string> = {
   web: '网页搜索',
 };
 
-export const SearchBar = memo(function SearchBar({
+export function SearchBar({
   services,
   bookmarks,
   containers,
-  dockerStatsFresh,
   mode,
   defaultProvider,
   openInNewTab,
   suggestionsEnabled,
+  query,
+  onQueryChange,
   onOpenDocker,
   inputRef,
 }: SearchBarProps) {
-  const [query, setQuery] = useState('');
-  const [providerId, setProviderId] = useState<SearchProviderId>(() => readSavedProvider(defaultProvider));
+  const [providerId, setProviderId] = useState<SearchProviderId>(defaultProvider);
   const [focused, setFocused] = useState(false);
   const [engineOpen, setEngineOpen] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
@@ -92,7 +78,7 @@ export const SearchBar = memo(function SearchBar({
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setProviderId((prev) => readSavedProvider(defaultProvider) || prev);
+    setProviderId(defaultProvider);
   }, [defaultProvider]);
 
   useEffect(() => {
@@ -139,9 +125,7 @@ export const SearchBar = memo(function SearchBar({
     } else {
       window.location.href = url;
     }
-    setQuery('');
     setFocused(false);
-    inputRef.current?.blur();
   };
 
   const results = useMemo<UnifiedResult[]>(() => {
@@ -205,7 +189,7 @@ export const SearchBar = memo(function SearchBar({
       }
     }
     local.sort((a, b) => a.rank - b.rank || a.order - b.order);
-    list.push(...local.slice(0, 6).map((e) => e.result));
+    list.push(...local.map((e) => e.result));
 
     const docker: { rank: number; order: number; result: UnifiedResult }[] = [];
     containers.forEach((c, i) => {
@@ -217,25 +201,21 @@ export const SearchBar = memo(function SearchBar({
             key: `dk-${c.id}`,
             group: 'docker',
             title: c.name,
-            subtitle: `${formatDockerStatus(c.status)} · ${c.image}`,
-            badge: c.state === 'running'
-              ? (dockerStatsFresh && Number.isFinite(c.cpu_pct) ? `${c.cpu_pct.toFixed(1)}%` : '运行中')
-              : formatDockerState(c.state),
+            subtitle: `${c.status} · ${c.image}`,
+            badge: c.state === 'running' ? `${c.cpu_pct.toFixed(1)}%` : c.state,
             state: c.state,
             action: () => {
-              setQuery('');
               setFocused(false);
-              inputRef.current?.blur();
-              onOpenDocker(c.name);
+              onOpenDocker();
             },
           },
         });
       }
     });
     docker.sort((a, b) => a.rank - b.rank || a.order - b.order);
-    list.push(...docker.slice(0, 3).map((e) => e.result));
+    list.push(...docker.map((e) => e.result));
 
-    for (const s of suggestions.slice(0, 3)) {
+    for (const s of suggestions.slice(0, 4)) {
       if (s.toLowerCase() !== q) {
         list.push({
           key: `sg-${s}`,
@@ -255,8 +235,8 @@ export const SearchBar = memo(function SearchBar({
       action: () => navigate(parsed.provider.buildUrl(parsed.query)),
     });
 
-    return list;
-  }, [parsed, services, bookmarks, containers, dockerStatsFresh, suggestions, mode, openInNewTab, onOpenDocker, inputRef]);
+    return list.slice(0, 12);
+  }, [parsed, services, bookmarks, containers, suggestions, mode, openInNewTab]);
 
   useEffect(() => {
     setActiveIdx(0);
@@ -268,67 +248,50 @@ export const SearchBar = memo(function SearchBar({
   let lastGroup: UnifiedResult['group'] | null = null;
 
   return (
-    <div ref={wrapRef} className="search-bar-wrap">
-      <div className="search-bar">
+    <div ref={wrapRef} style={{ position: 'relative', width: '100%' }}>
+      <div className="search-bar glass-surface">
         <div style={{ position: 'relative' }}>
           <button
             type="button"
             className="engine-btn"
             onClick={() => setEngineOpen((v) => !v)}
             aria-label="切换搜索引擎"
-            aria-expanded={engineOpen}
-            aria-haspopup="menu"
           >
             <span>{parsed.hasPrefix ? parsed.provider.label : currentProvider.label}</span>
             <ChevronDown size={13} />
           </button>
 
-          <div
-            className={`engine-popover${engineOpen ? ' open' : ''}`}
-            role="menu"
-            aria-hidden={!engineOpen}
-          >
-            {SEARCH_PROVIDERS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                role="menuitem"
-                className={`result-item${p.id === providerId ? ' active' : ''}`}
-                onClick={() => {
-                  setProviderId(p.id);
-                  try {
-                    localStorage.setItem(PROVIDER_STORAGE_KEY, p.id);
-                  } catch {
-                    // ignore
-                  }
-                  setEngineOpen(false);
-                  inputRef.current?.focus({ preventScroll: true });
-                }}
-              >
-                <Globe size={14} />
-                <span className="result-title" style={{ flex: 1 }}>
-                  {p.label}
-                </span>
-                <span className="result-badge">{p.prefix}</span>
-              </button>
-            ))}
-          </div>
+          {engineOpen && (
+            <div className="engine-popover" role="menu">
+              {SEARCH_PROVIDERS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`result-item${p.id === providerId ? ' active' : ''}`}
+                  onClick={() => {
+                    setProviderId(p.id);
+                    setEngineOpen(false);
+                    inputRef.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  <Globe size={14} />
+                  <span className="result-title" style={{ flex: 1 }}>
+                    {p.label}
+                  </span>
+                  <span className="result-badge">{p.prefix}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-
-        <Search size={15} className="search-lead-icon" aria-hidden="true" />
 
         <input
           ref={inputRef}
           type="text"
           className="search-input"
-          role="combobox"
-          aria-expanded={showDropdown}
-          aria-controls="nook-search-listbox"
-          aria-activedescendant={showDropdown && results[activeIdx] ? `search-opt-${activeIdx}` : undefined}
-          aria-autocomplete="list"
           value={query}
           onFocus={() => setFocused(true)}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => onQueryChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') {
               e.preventDefault();
@@ -345,42 +308,25 @@ export const SearchBar = memo(function SearchBar({
               if (chosen) chosen.action();
             }
           }}
-          placeholder="搜索服务、书签或网址..."
+          placeholder="搜索服务、书签、容器，或输入网址直达..."
           aria-label="搜索"
           autoComplete="off"
           spellCheck={false}
         />
-
-        {query.length > 0 ? (
-          <button
-            type="button"
-            className="search-clear-btn"
-            aria-label="清除搜索"
-            onClick={() => {
-              setQuery('');
-              inputRef.current?.focus({ preventScroll: true });
-            }}
-          >
-            <X size={14} />
-          </button>
-        ) : (
-          <kbd className="search-kbd" aria-hidden="true">/</kbd>
-        )}
       </div>
 
       {showDropdown && (
-        <div id="nook-search-listbox" className="search-dropdown" role="listbox">
+        <div className="search-dropdown" role="listbox">
           {results.map((r, idx) => {
             const headerKey = r.group === 'bookmark' ? 'service' : r.group;
             const showHeader = headerKey !== lastGroup;
             lastGroup = headerKey;
             return (
-              <div key={r.key} role="presentation">
+              <div key={r.key}>
                 {showHeader && (
-                  <div className="result-group-label" role="presentation">{GROUP_LABELS[r.group]}</div>
+                  <div className="result-group-label">{GROUP_LABELS[r.group]}</div>
                 )}
                 <button
-                  id={`search-opt-${idx}`}
                   type="button"
                   role="option"
                   aria-selected={idx === activeIdx}
@@ -393,17 +339,7 @@ export const SearchBar = memo(function SearchBar({
                 >
                   <span className="result-icon">
                     {r.icon ? (
-                      <img
-                        src={r.icon}
-                        alt=""
-                        width={20}
-                        height={20}
-                        decoding="async"
-                        loading="lazy"
-                        onError={(e) => {
-                          (e.currentTarget as HTMLImageElement).style.display = 'none';
-                        }}
-                      />
+                      <img src={r.icon} alt="" loading="lazy" />
                     ) : r.group === 'direct' ? (
                       <ExternalLink size={14} />
                     ) : r.group === 'bookmark' ? (
@@ -427,4 +363,4 @@ export const SearchBar = memo(function SearchBar({
       )}
     </div>
   );
-});
+}
