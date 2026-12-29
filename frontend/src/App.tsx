@@ -10,7 +10,6 @@ import type {
 import { THEME_STORAGE_KEY, normalizeTheme } from './lib/themes';
 import {
   detectClientNetworkMode,
-  probeLanMode,
   readModeOverride,
   saveModeOverride,
 } from './lib/network';
@@ -250,15 +249,7 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [dockerOpen, settingsOpen]);
 
-  const [probedMode, setProbedMode] = useState<NetworkMode | null>(null);
-  useEffect(() => {
-    const lanUrl = bootstrap?.services?.flatMap((g) => g.items ?? []).find((i) => i.url_lan)?.url_lan;
-    if (!lanUrl || probedMode) return;
-    let active = true;
-    probeLanMode(lanUrl).then((m) => { if (active) setProbedMode(m); });
-    return () => { active = false; };
-  }, [bootstrap, probedMode]);
-  const detectedMode = probedMode ?? detectClientNetworkMode(bootstrap?.detected_mode);
+  const detectedMode = detectClientNetworkMode(bootstrap?.detected_mode);
   const activeMode: NetworkMode = manualMode ?? detectedMode;
 
   const setNetworkMode = (next: NetworkMode) => {

@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { detectNetworkModeForHost, resolveServiceUrl } from './network.ts';
 
-test('private IP entry is lan, named entry falls back to hint', () => {
-  assert.equal(detectNetworkModeForHost('home.nas', 'lan'), 'lan');
+test('home.nas entry is remote, private IP entry is lan', () => {
   assert.equal(detectNetworkModeForHost('home.nas'), 'remote');
+  assert.equal(detectNetworkModeForHost('dsm.nas'), 'remote');
+  assert.equal(detectNetworkModeForHost('nas.example.ts.net'), 'remote');
   assert.equal(detectNetworkModeForHost('192.168.31.168'), 'lan');
   assert.equal(detectNetworkModeForHost('10.0.0.5'), 'lan');
   assert.equal(detectNetworkModeForHost('172.17.0.1'), 'lan');
