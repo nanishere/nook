@@ -117,6 +117,18 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/bootstrap", s.requireAuth(http.HandlerFunc(s.handleBootstrap)))
 	mux.Handle("GET /api/telemetry", s.requireAuth(http.HandlerFunc(s.handleTelemetry)))
 	mux.Handle("POST /api/docker/{id}/{action}", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleDockerAction))))
+	mux.Handle("POST /api/config/service", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleUpdateService))))
+	mux.Handle("POST /api/config/service/add", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleAddService))))
+	mux.Handle("POST /api/config/service/delete", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleDeleteService))))
+	mux.Handle("POST /api/config/service-group", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleUpdateServiceGroup))))
+	mux.Handle("POST /api/config/service-group/add", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleAddServiceGroup))))
+	mux.Handle("POST /api/config/service-group/delete", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleDeleteServiceGroup))))
+	mux.Handle("POST /api/config/bookmark", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleUpdateBookmark))))
+	mux.Handle("POST /api/config/bookmark/add", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleAddBookmark))))
+	mux.Handle("POST /api/config/bookmark/delete", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleDeleteBookmark))))
+	mux.Handle("POST /api/config/bookmark-group", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleUpdateBookmarkGroup))))
+	mux.Handle("POST /api/config/bookmark-group/add", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleAddBookmarkGroup))))
+	mux.Handle("POST /api/config/bookmark-group/delete", s.requireAuth(requireCSRFHeader(http.HandlerFunc(s.handleDeleteBookmarkGroup))))
 	mux.Handle("GET /api/suggest", s.requireAuth(http.HandlerFunc(s.handleSuggest)))
 
 	mux.Handle("/icons/", s.requireAuth(s.dirHandler("icons", "private, max-age=604800, stale-while-revalidate=2592000")))
@@ -537,6 +549,269 @@ func (s *Server) handleDockerAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
 		"docker": s.docker.Get(),
+	})
+}
+
+func (s *Server) writeConfigEditError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	if errors.Is(err, config.ErrInvalidInput) {
+		status = http.StatusBadRequest
+	} else if errors.Is(err, config.ErrNotFound) {
+		status = http.StatusNotFound
+	}
+	writeJSON(w, status, map[string]any{
+		"ok":    false,
+		"error": err.Error(),
+	})
+}
+
+func decodeConfigJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "invalid request body",
+		})
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		GroupIndex  int    `json:"group_index"`
+		ItemIndex   int    `json:"item_index"`
+		Name        string `json:"name"`
+		URLLAN      string `json:"url_lan"`
+		URLRemote   string `json:"url_remote"`
+		Description string `json:"description"`
+		Icon        string `json:"icon"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.UpdateService(req.GroupIndex, req.ItemIndex, req.Name, req.URLLAN, req.URLRemote, req.Description, req.Icon); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
+	})
+}
+
+func (s *Server) handleAddService(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		GroupIndex  int    `json:"group_index"`
+		Name        string `json:"name"`
+		URLLAN      string `json:"url_lan"`
+		URLRemote   string `json:"url_remote"`
+		Description string `json:"description"`
+		Icon        string `json:"icon"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.AddService(req.GroupIndex, req.Name, req.URLLAN, req.URLRemote, req.Description, req.Icon); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
+	})
+}
+
+func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		GroupIndex int `json:"group_index"`
+		ItemIndex  int `json:"item_index"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.DeleteService(req.GroupIndex, req.ItemIndex); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
+	})
+}
+
+func (s *Server) handleUpdateServiceGroup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		GroupIndex int    `json:"group_index"`
+		Name       string `json:"name"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.UpdateServiceGroup(req.GroupIndex, req.Name); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
+	})
+}
+
+func (s *Server) handleAddServiceGroup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		Name string `json:"name"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.AddServiceGroup(req.Name); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
+	})
+}
+
+func (s *Server) handleDeleteServiceGroup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		GroupIndex int `json:"group_index"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.DeleteServiceGroup(req.GroupIndex); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
+	})
+}
+
+func (s *Server) handleUpdateBookmark(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		GroupIndex int    `json:"group_index"`
+		ItemIndex  int    `json:"item_index"`
+		Name       string `json:"name"`
+		URL        string `json:"url"`
+		Icon       string `json:"icon"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.UpdateBookmark(req.GroupIndex, req.ItemIndex, req.Name, req.URL, req.Icon); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
+	})
+}
+
+func (s *Server) handleAddBookmark(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		GroupIndex int    `json:"group_index"`
+		Name       string `json:"name"`
+		URL        string `json:"url"`
+		Icon       string `json:"icon"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.AddBookmark(req.GroupIndex, req.Name, req.URL, req.Icon); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
+	})
+}
+
+func (s *Server) handleDeleteBookmark(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		GroupIndex int `json:"group_index"`
+		ItemIndex  int `json:"item_index"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.DeleteBookmark(req.GroupIndex, req.ItemIndex); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
+	})
+}
+
+func (s *Server) handleUpdateBookmarkGroup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		GroupIndex int    `json:"group_index"`
+		Name       string `json:"name"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.UpdateBookmarkGroup(req.GroupIndex, req.Name); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
+	})
+}
+
+func (s *Server) handleAddBookmarkGroup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		Name string `json:"name"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.AddBookmarkGroup(req.Name); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
+	})
+}
+
+func (s *Server) handleDeleteBookmarkGroup(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		GroupIndex int `json:"group_index"`
+	}
+	if !decodeConfigJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.DeleteBookmarkGroup(req.GroupIndex); err != nil {
+		s.writeConfigEditError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"bootstrap": s.buildBootstrapPayload(r),
 	})
 }
 

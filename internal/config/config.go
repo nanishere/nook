@@ -101,6 +101,7 @@ type Snapshot struct {
 type Store struct {
 	dir      string
 	mu       sync.RWMutex
+	writeMu  sync.Mutex
 	snapshot Snapshot
 	stopCh   chan struct{}
 }

@@ -515,3 +515,167 @@ func TestAssetCacheLiveFSNotify(t *testing.T) {
 	}
 	t.Fatal("timed out waiting for fsnotify asset cache refresh")
 }
+
+func TestConfigEditEndpoints(t *testing.T) {
+	srv, dir := newFullTestServer(t, "secret")
+	svcYAML := `groups:
+  - name: "Services"
+    items:
+      - name: "App1"
+        url_lan: "http://192.168.1.10:8080"
+        url_remote: "https://app1.example.com"
+`
+	bmYAML := `groups:
+  - name: "Bookmarks"
+    items:
+      - name: "Site1"
+        url: "https://site1.example.com"
+`
+	if err := os.WriteFile(filepath.Join(dir, "services.yaml"), []byte(svcYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bookmarks.yaml"), []byte(bmYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.store.Reload(); err != nil {
+		t.Fatal(err)
+	}
+
+	h := srv.Handler()
+
+	// Unauthenticated request -> 401.
+	reqUnauth := httptest.NewRequest(http.MethodPost, "/api/config/service", strings.NewReader(`{"group_index":0,"item_index":0,"name":"X","url_lan":"http://127.0.0.1"}`))
+	reqUnauth.Header.Set("X-Requested-With", "nook")
+	recUnauth := httptest.NewRecorder()
+	h.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth edit = %d, want 401", recUnauth.Code)
+	}
+
+	// Authenticate to get cookie.
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"key":"secret","days":7}`))
+	loginReq.Header.Set("X-Requested-With", "nook")
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK || len(loginRec.Result().Cookies()) == 0 {
+		t.Fatalf("login failed: %d", loginRec.Code)
+	}
+	cookie := loginRec.Result().Cookies()[0]
+
+	post := func(path, body string, withCSRF bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		if withCSRF {
+			req.Header.Set("X-Requested-With", "nook")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Missing CSRF header -> 403.
+	if rec := post("/api/config/service", `{"group_index":0,"item_index":0,"name":"X","url_lan":"http://127.0.0.1"}`, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF = %d, want 403", rec.Code)
+	}
+
+	// Update service.
+	rec := post("/api/config/service", `{"group_index":0,"item_index":0,"name":"AppNew","url_lan":"http://192.168.1.20:9090","url_remote":"https://new.example.com"}`, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update service = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK        bool `json:"ok"`
+		Bootstrap struct {
+			Services  []config.ServiceGroup  `json:"services"`
+			Bookmarks []config.BookmarkGroup `json:"bookmarks"`
+		} `json:"bootstrap"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || !resp.OK {
+		t.Fatalf("decode service resp failed: err=%v body=%s", err, rec.Body.String())
+	}
+	if resp.Bootstrap.Services[0].Items[0].Name != "AppNew" || resp.Bootstrap.Services[0].Items[0].URLLAN != "http://192.168.1.20:9090" {
+		t.Fatalf("unexpected service bootstrap: %+v", resp.Bootstrap.Services)
+	}
+
+	// Update service group.
+	rec = post("/api/config/service-group", `{"group_index":0,"name":"Infra"}`, true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Infra"`) {
+		t.Fatalf("update service group = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Add & delete service.
+	rec = post("/api/config/service/add", `{"group_index":0,"name":"AddedSvc","url_lan":"http://192.168.1.30:8080","description":"desc","icon":"/icons/a.svg?v=123"}`, true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"AddedSvc"`) {
+		t.Fatalf("add service = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	rec = post("/api/config/service/delete", `{"group_index":0,"item_index":1}`, true)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"AddedSvc"`) {
+		t.Fatalf("delete service = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Add & delete service group.
+	rec = post("/api/config/service-group/add", `{"name":"TempGroup"}`, true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"TempGroup"`) {
+		t.Fatalf("add service group = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	rec = post("/api/config/service-group/delete", `{"group_index":1}`, true)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"TempGroup"`) {
+		t.Fatalf("delete service group = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Update bookmark.
+	rec = post("/api/config/bookmark", `{"group_index":0,"item_index":0,"name":"SiteNew","url":"https://site-new.example.com","icon":"/icons/bm.svg"}`, true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"SiteNew"`) {
+		t.Fatalf("update bookmark = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Add & delete bookmark.
+	rec = post("/api/config/bookmark/add", `{"group_index":0,"name":"AddedBm","url":"https://added.example.com"}`, true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"AddedBm"`) {
+		t.Fatalf("add bookmark = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	rec = post("/api/config/bookmark/delete", `{"group_index":0,"item_index":1}`, true)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"AddedBm"`) {
+		t.Fatalf("delete bookmark = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Update bookmark group.
+	rec = post("/api/config/bookmark-group", `{"group_index":0,"name":"Daily"}`, true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Daily"`) {
+		t.Fatalf("update bookmark group = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Add & delete bookmark group.
+	rec = post("/api/config/bookmark-group/add", `{"name":"TempBmGroup"}`, true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"TempBmGroup"`) {
+		t.Fatalf("add bookmark group = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	rec = post("/api/config/bookmark-group/delete", `{"group_index":1}`, true)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"TempBmGroup"`) {
+		t.Fatalf("delete bookmark group = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Verify persisted YAML on disk.
+	svcDisk, _ := os.ReadFile(filepath.Join(dir, "services.yaml"))
+	if !strings.Contains(string(svcDisk), "Infra") || !strings.Contains(string(svcDisk), "AppNew") {
+		t.Fatalf("services.yaml not persisted: %s", string(svcDisk))
+	}
+	bmDisk, _ := os.ReadFile(filepath.Join(dir, "bookmarks.yaml"))
+	if !strings.Contains(string(bmDisk), "Daily") || !strings.Contains(string(bmDisk), "SiteNew") {
+		t.Fatalf("bookmarks.yaml not persisted: %s", string(bmDisk))
+	}
+
+	// 400 on invalid URL / empty name.
+	if rec := post("/api/config/bookmark", `{"group_index":0,"item_index":0,"name":"Bad","url":"javascript:alert(1)"}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid bookmark url = %d, want 400", rec.Code)
+	}
+	if rec := post("/api/config/service-group", `{"group_index":0,"name":"   "}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty group name = %d, want 400", rec.Code)
+	}
+
+	// 404 on out-of-range index.
+	if rec := post("/api/config/service", `{"group_index":9,"item_index":0,"name":"Missing","url_lan":"http://127.0.0.1"}`, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("out-of-range service = %d, want 404", rec.Code)
+	}
+}

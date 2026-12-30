@@ -1,12 +1,22 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Container, Settings } from 'lucide-react';
 import type {
+  BookmarkGroup,
+  BookmarkItem,
   BootstrapResponse,
   DockerContainer,
   NetworkMode,
+  ServiceGroup,
+  ServiceItem,
   TelemetryResponse,
   ThemeId,
 } from './types';
+import type {
+  CollapsedChange,
+  ContextMenuState,
+  ContextTarget,
+  ModalAction,
+} from './components/QuickEditOverlay';
 import { THEME_STORAGE_KEY, normalizeTheme } from './lib/themes';
 import {
   detectClientNetworkMode,
@@ -31,6 +41,9 @@ const SettingsPopover = lazy(() =>
 );
 const DockerDrawer = lazy(() =>
   import('./components/DockerDrawer').then((m) => ({ default: m.DockerDrawer }))
+);
+const QuickEditOverlay = lazy(() =>
+  import('./components/QuickEditOverlay').then((m) => ({ default: m.QuickEditOverlay }))
 );
 const preloadSettings = () => { void import('./components/SettingsPopover'); };
 const preloadDocker = () => { void import('./components/DockerDrawer'); };
@@ -89,6 +102,11 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsMounted, setSettingsMounted] = useState(false);
   const [dockerMounted, setDockerMounted] = useState(false);
+  const [quickEditMounted, setQuickEditMounted] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [modalAction, setModalAction] = useState<ModalAction | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number>(0);
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const pollTelemetryRef = useRef<() => void>(() => {});
@@ -111,13 +129,160 @@ export function App() {
     savePrefs(next);
   };
 
-  const toggleCollapse = (key: string) => {
+  const openContextMenu = useCallback((x: number, y: number, target: ContextTarget) => {
+    setQuickEditMounted(true);
+    setContextMenu({ x, y, target });
+  }, []);
+
+  const handleServiceContextMenu = useCallback(
+    (
+      x: number,
+      y: number,
+      groupIndex: number,
+      itemIndex: number,
+      item: ServiceItem,
+      activeUrl: string
+    ) => {
+      openContextMenu(x, y, {
+        kind: 'service',
+        groupIndex,
+        itemIndex,
+        name: item.name,
+        urlLan: item.url_lan ?? '',
+        urlRemote: item.url_remote ?? '',
+        description: item.description ?? '',
+        icon: item.icon ?? '',
+        activeUrl,
+      });
+    },
+    [openContextMenu]
+  );
+
+  const handleGroupContextMenu = useCallback(
+    (x: number, y: number, groupIndex: number, group: ServiceGroup) => {
+      openContextMenu(x, y, {
+        kind: 'service-group',
+        groupIndex,
+        name: group.name,
+        itemCount: group.items.length,
+      });
+    },
+    [openContextMenu]
+  );
+
+  const handleBookmarkContextMenu = useCallback(
+    (x: number, y: number, groupIndex: number, itemIndex: number, item: BookmarkItem) => {
+      openContextMenu(x, y, {
+        kind: 'bookmark',
+        groupIndex,
+        itemIndex,
+        name: item.name,
+        url: item.url,
+        icon: item.icon ?? '',
+      });
+    },
+    [openContextMenu]
+  );
+
+  const handleBookmarkGroupContextMenu = useCallback(
+    (x: number, y: number, groupIndex: number, group: BookmarkGroup) => {
+      openContextMenu(x, y, {
+        kind: 'bookmark-group',
+        groupIndex,
+        name: group.name,
+        itemCount: group.items.length,
+      });
+    },
+    [openContextMenu]
+  );
+
+  const handleBookmarksRootContextMenu = useCallback(
+    (x: number, y: number) => {
+      openContextMenu(x, y, { kind: 'bookmarks-root' });
+    },
+    [openContextMenu]
+  );
+
+  const handleAddService = useCallback((groupIndex: number, groupName: string) => {
+    setQuickEditMounted(true);
+    setModalAction({ kind: 'add-service', groupIndex, groupName });
+  }, []);
+
+  const handleAddServiceGroup = useCallback(() => {
+    setQuickEditMounted(true);
+    setModalAction({ kind: 'add-service-group' });
+  }, []);
+
+  const handleAddBookmark = useCallback((groupIndex: number, groupName: string) => {
+    setQuickEditMounted(true);
+    setModalAction({ kind: 'add-bookmark', groupIndex, groupName });
+  }, []);
+
+  const handleAddBookmarkGroup = useCallback(() => {
+    setQuickEditMounted(true);
+    setModalAction({ kind: 'add-bookmark-group' });
+  }, []);
+
+  const showToast = useCallback((message: string) => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast(message);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = 0;
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCloseMenu = useCallback(() => setContextMenu(null), []);
+  const handleStartModal = useCallback((action: ModalAction) => setModalAction(action), []);
+  const handleCloseModal = useCallback(() => setModalAction(null), []);
+
+  const handleEditSaved = useCallback(
+    (nextBootstrap: BootstrapResponse, collapsedChange?: CollapsedChange) => {
+      setBootstrap(nextBootstrap);
+      if (!collapsedChange) return;
+      if (collapsedChange.type === 'rename' && collapsedChange.newName && collapsedChange.oldName !== collapsedChange.newName) {
+        setCollapsed((prev) => {
+          if (!(collapsedChange.oldName in prev)) return prev;
+          const next = { ...prev };
+          next[collapsedChange.newName!] = prev[collapsedChange.oldName];
+          delete next[collapsedChange.oldName];
+          saveCollapsed(next);
+          return next;
+        });
+      } else if (collapsedChange.type === 'delete') {
+        setCollapsed((prev) => {
+          if (!(collapsedChange.oldName in prev)) return prev;
+          const next = { ...prev };
+          delete next[collapsedChange.oldName];
+          saveCollapsed(next);
+          return next;
+        });
+      }
+    },
+    []
+  );
+
+  const toggleCollapse = useCallback((key: string) => {
     setCollapsed((prev) => {
       const next = { ...prev, [key]: !prev[key] };
       saveCollapsed(next);
       return next;
     });
-  };
+  }, []);
+
+  const toggleBookmarksCollapse = useCallback(() => {
+    toggleCollapse('__bookmarks__');
+  }, [toggleCollapse]);
 
   // Sync custom wallpaper & display attributes on mount
   useEffect(() => {
@@ -197,10 +362,10 @@ export function App() {
     };
   }, []);
 
-  // Lock background scroll while the Docker drawer or settings popover is
-  // open, so only the overlay itself scrolls.
+  // Lock background scroll while the Docker drawer, settings popover, or edit
+  // modal is open, so only the overlay itself scrolls.
   useEffect(() => {
-    if (!dockerOpen && !settingsOpen) return;
+    if (!dockerOpen && !settingsOpen && !modalAction) return;
     // Lock both <html> and <body>: html carries overflow-x: clip (for the
     // sticky search bar), which stops body's overflow from propagating to
     // the viewport, so locking body alone no longer stops page scroll.
@@ -213,12 +378,12 @@ export function App() {
       root.style.overflow = prevRoot;
       document.body.style.overflow = prevBody;
     };
-  }, [dockerOpen, settingsOpen]);
+  }, [dockerOpen, settingsOpen, modalAction]);
 
   // Global keyboard shortcuts: "/" or any printable key focuses search immediately
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (dockerOpen || settingsOpen) return;
+      if (dockerOpen || settingsOpen || modalAction || contextMenu) return;
 
       const active = document.activeElement as HTMLElement | null;
       const tag = (active?.tagName || '').toUpperCase();
@@ -247,7 +412,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [dockerOpen, settingsOpen]);
+  }, [dockerOpen, settingsOpen, modalAction, contextMenu]);
 
   const detectedMode = detectClientNetworkMode(bootstrap?.detected_mode);
   const activeMode: NetworkMode = manualMode ?? detectedMode;
@@ -275,6 +440,18 @@ export function App() {
   }, [containers]);
 
   const host = telemetry?.host;
+  const hostMaxPct = host?.available
+    ? Math.max(host.cpu_pct || 0, host.mem_pct || 0, host.disk_pct || 0)
+    : 0;
+  const hostDotClass = `status-dot${
+    !host?.available
+      ? ' muted'
+      : hostMaxPct >= 90
+        ? ' err'
+        : hostMaxPct >= 80
+          ? ' warn'
+          : ''
+  }`;
   const hostLabel = bootstrap?.config.host.label || '群晖状态';
   const openInNewTab = bootstrap?.config.search.open_in_new_tab ?? true;
   const defaultProvider = bootstrap?.config.search.default_provider ?? 'google';
@@ -399,6 +576,10 @@ export function App() {
           komariNodes={telemetry?.komari?.nodes ?? {}}
           collapsed={collapsed}
           onToggleCollapse={toggleCollapse}
+          onServiceContextMenu={handleServiceContextMenu}
+          onGroupContextMenu={handleGroupContextMenu}
+          onAddService={handleAddService}
+          onAddServiceGroup={handleAddServiceGroup}
         />
       </main>
 
@@ -406,7 +587,12 @@ export function App() {
         groups={bookmarks}
         openInNewTab={openInNewTab}
         collapsed={Boolean(collapsed['__bookmarks__'])}
-        onToggleCollapse={() => toggleCollapse('__bookmarks__')}
+        onToggleCollapse={toggleBookmarksCollapse}
+        onBookmarksRootContextMenu={handleBookmarksRootContextMenu}
+        onBookmarkContextMenu={handleBookmarkContextMenu}
+        onBookmarkGroupContextMenu={handleBookmarkGroupContextMenu}
+        onAddBookmark={handleAddBookmark}
+        onAddBookmarkGroup={handleAddBookmarkGroup}
       />
     </>
   );
@@ -427,7 +613,7 @@ export function App() {
             {prefs.showHostStats && (
               <div className="sidebar-block host-status-pill">
                 <div className="sidebar-block-title">
-                  <span className={`status-dot${host?.available ? '' : ' muted'}`} />
+                  <span className={hostDotClass} />
                   <span>{hostLabel}</span>
                 </div>
                 {hostBarsNode}
@@ -437,7 +623,16 @@ export function App() {
             <nav className="sidebar-nav" aria-label="分类导航">
               <div className="sidebar-block-title">分类目录</div>
               {services.map((grp, idx) => (
-                <a key={grp.name} href={`#group-${idx}`} className="sidebar-nav-item">
+                <a
+                  key={grp.name}
+                  href={`#group-${idx}`}
+                  className="sidebar-nav-item"
+                  onContextMenu={(e) => {
+                    if (e.shiftKey) return;
+                    e.preventDefault();
+                    handleGroupContextMenu(e.clientX, e.clientY, idx, grp);
+                  }}
+                >
                   <span>{grp.name}</span>
                   <span className="section-count">{grp.items.length}</span>
                 </a>
@@ -483,7 +678,7 @@ export function App() {
 
               {theme !== 'desk' && prefs.showHostStats && (
                 <div className="pill glass-surface host-status-pill">
-                  <span className={`status-dot${host?.available ? '' : ' muted'}`} />
+                  <span className={hostDotClass} />
                   <span>{hostLabel}</span>
                   <span className="host-pill-divider" />
                   <span className="host-pill-stats mono">
@@ -507,7 +702,7 @@ export function App() {
           {theme === 'desk' && prefs.showHostStats && (
             <div className="desk-host-strip glass-surface host-status-pill">
               <span className="desk-host-strip-label">
-                <span className={`status-dot${host?.available ? '' : ' muted'}`} />
+                <span className={hostDotClass} />
                 <span>{hostLabel}</span>
               </span>
               {[
@@ -549,6 +744,26 @@ export function App() {
             onRefresh={() => pollTelemetryRef.current()}
           />
         </Suspense>
+      )}
+
+      {quickEditMounted && (
+        <Suspense fallback={null}>
+          <QuickEditOverlay
+            menu={contextMenu}
+            modal={modalAction}
+            onCloseMenu={handleCloseMenu}
+            onStartModal={handleStartModal}
+            onCloseModal={handleCloseModal}
+            onSaved={handleEditSaved}
+            onNotify={showToast}
+          />
+        </Suspense>
+      )}
+
+      {toast && (
+        <div className="nook-toast" role="status" aria-live="polite">
+          {toast}
+        </div>
       )}
     </>
   );
